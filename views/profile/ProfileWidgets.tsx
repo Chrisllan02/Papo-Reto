@@ -79,7 +79,10 @@ type StatsCardProps = {
   isLoading: boolean;
   mandateInfo: MandateInfo;
   loadingStatus: string;
-  hasSpendingData: boolean;
+  spendingText: string;
+  spendingPeriod?: number;
+  isSenator: boolean;
+  attendanceUrl?: string;
 };
 
 const getStatusColor = (status: string) => {
@@ -657,7 +660,7 @@ export const BioCard = ({ candidate, isLoading }: { candidate: Politician; isLoa
   );
 };
 
-export const StatsCard = ({ displayStats, selectedYear, setSelectedYear, availableYears, commissionGroups, isLoading, mandateInfo, loadingStatus, hasSpendingData }: StatsCardProps) => {
+export const StatsCard = ({ displayStats, selectedYear, setSelectedYear, availableYears, commissionGroups, isLoading, mandateInfo, loadingStatus, spendingText, spendingPeriod, isSenator, attendanceUrl }: StatsCardProps) => {
   const sortedYears = [...availableYears].sort((a, b) => a - b);
   const currentYear = new Date().getFullYear();
   const fidelity = displayStats.partyFidelity;
@@ -707,14 +710,14 @@ export const StatsCard = ({ displayStats, selectedYear, setSelectedYear, availab
               <span className="text-xs font-semibold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
                 <Clock size={12} aria-hidden="true" /> Linha do tempo
               </span>
-              <button
+              {availableYears.length > 0 && <button
                 type="button"
                 aria-pressed={selectedYear === 'total'}
                 onClick={() => setSelectedYear('total')}
                 className={`text-xs font-semibold px-4 min-h-[44px] rounded-lg transition-colors ${selectedYear === 'total' ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-white/20'}`}
               >
                 Mandato completo
-              </button>
+              </button>}
             </div>
             <div className="relative h-14 flex items-center justify-between px-2 mx-1">
               <div className="absolute left-0 right-0 h-1.5 bg-[#DBE64C] dark:bg-gray-700 rounded-full top-1/2 -translate-y-1/2 z-0" />
@@ -785,17 +788,16 @@ export const StatsCard = ({ displayStats, selectedYear, setSelectedYear, availab
 
           {!hasPresence && !hasFidelity && (
             <div className="xl:col-span-2 rounded-2xl border border-dashed border-gray-200 bg-gray-50/60 p-4 text-sm font-medium text-gray-600 dark:border-white/10 dark:bg-white/5 dark:text-gray-400">
-              Presença consolidada e orientação partidária não estão disponíveis na fonte oficial consultada.
+              {isSenator ? 'Ainda não mostramos a presença dos senadores aqui.' : 'Ainda não mostramos a presença aqui. A Câmara publica esse número na página oficial de cada deputado.'}
+              {attendanceUrl && <a href={attendanceUrl} target="_blank" rel="noopener noreferrer" className="flex w-fit items-center gap-2 min-h-[44px] font-semibold text-blue-700 dark:text-blue-300 hover:underline focus-visible:ring-4 focus-visible:ring-blue-500/40 rounded-lg">Ver presença na Câmara <ExternalLink size={14} aria-hidden="true" /></a>}
             </div>
           )}
 
           <div className="pt-4 border-t border-gray-100 dark:border-white/5 xl:col-span-2">
             <div className="bg-gray-50/50 dark:bg-white/5 p-4 rounded-2xl border border-gray-100 dark:border-white/5 flex items-center justify-between">
               <div>
-                <p className="text-xs font-medium text-gray-600 dark:text-gray-400">Gastos de gabinete ({selectedYear === 'total' ? 'Total' : selectedYear})</p>
-                <p className="text-xl font-black text-gray-900 dark:text-white mt-0.5">
-                  {hasSpendingData ? `R$ ${displayStats.spending.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Sem dados da fonte'}
-                </p>
+                <p className="text-sm font-medium text-gray-600 dark:text-gray-400">{spendingPeriod ? `Cota parlamentar usada em ${spendingPeriod}` : 'Cota parlamentar usada'}</p>
+                <p className="text-xl font-black text-gray-900 dark:text-white mt-0.5">{spendingText}</p>
               </div>
               <div className="p-3 bg-green-100/50 dark:bg-green-900/20 text-green-700 dark:text-green-300 rounded-xl">
                 <Banknote size={24} aria-hidden="true" />

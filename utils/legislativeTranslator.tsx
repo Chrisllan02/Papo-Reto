@@ -2,7 +2,7 @@ import { GraduationCap, HeartPulse, Banknote, Shield, Briefcase, Leaf, Gavel, Ac
 import { Glossary } from '../components/Glossary';
 import { DICTIONARY } from './glossary';
 import { FeedCategory } from '../types';
-import { detectLegislativeCategory, normalizeForMatch } from '../domain/legislative/classification';
+import { normalizeForMatch } from '../domain/legislative/classification';
 
 // Dicionário Constitucional
 const CONSTITUTION_TOPICS: Record<string, { art: string, text: string }> = {
@@ -41,14 +41,6 @@ const LEGISLATIVE_TYPES: Record<string, string> = {
     'PLP': 'Projeto de Lei Complementar: detalha regras específicas exigidas pela Constituição. Requer maioria absoluta (257 deputados).',
     'PDL': 'Projeto de Decreto Legislativo: competência exclusiva do Congresso, geralmente para tratar de tratados internacionais ou sustar atos do Presidente.',
     'REQ': 'Requerimento: um pedido formal feito por parlamentares para cobrar informações, criar comissões ou mudar a pauta.'
-};
-
-/**
- * Analisa o texto e retorna a categoria semântica.
- * Deve ser usado na camada de dados (fetch/API) e não na renderização.
- */
-export const detectCategory = (text: string): FeedCategory => {
-    return detectLegislativeCategory(text);
 };
 
 /**

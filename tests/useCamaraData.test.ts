@@ -1,7 +1,7 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useInitialData } from '../hooks/useCamaraData';
+import { useInitialData, usePoliticianProfile } from '../hooks/useCamaraData';
 
 const { generateEducationalContent } = vi.hoisted(() => ({ generateEducationalContent: vi.fn() }));
 vi.mock('../services/ai', () => ({ generateEducationalContent }));
@@ -21,7 +21,7 @@ describe('useInitialData', () => {
 
     expect(result.current.feedItems).toEqual([]);
     expect(result.current.error).not.toBeNull();
-    expect(localStorage.getItem('paporeto_bootstrap_v7')).toBeNull();
+    expect(localStorage.getItem('paporeto_bootstrap_v8')).toBeNull();
   });
 
   it('hidrata o sexo só de quem falta, com um único setState e sem refazer quem já tem', async () => {
@@ -33,7 +33,7 @@ describe('useInitialData', () => {
       feedItems: [],
       parties: [],
     };
-    localStorage.setItem('paporeto_bootstrap_v7', JSON.stringify({ data: cached, timestamp: Date.now() }));
+    localStorage.setItem('paporeto_bootstrap_v8', JSON.stringify({ data: cached, timestamp: Date.now() }));
     const fetchMock = vi.fn(async (url: string) => ({
       ok: true,
       status: 200,
@@ -58,7 +58,7 @@ describe('useInitialData', () => {
       feedItems: [],
       parties: [],
     };
-    localStorage.setItem('paporeto_bootstrap_v7', JSON.stringify({ data: cached, timestamp: Date.now() }));
+    localStorage.setItem('paporeto_bootstrap_v8', JSON.stringify({ data: cached, timestamp: Date.now() }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(notFound));
     generateEducationalContent.mockResolvedValue({
       articles: [{ title: 'T', text: 'X', topic: 'Orçamento', legislation: 'L', impact: 'I' }],
@@ -81,7 +81,7 @@ describe('useInitialData', () => {
     expect(result.current.articles.some(a => a.title === 'T')).toBe(false);
 
     expect(generateEducationalContent).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(localStorage.getItem('paporeto_bootstrap_v7') || '{}').data.articles).toBeUndefined();
+    expect(JSON.parse(localStorage.getItem('paporeto_bootstrap_v8') || '{}').data.articles).toBeUndefined();
   });
 
   it('grava carga sem senadores com validade curta e busca de novo depois de 10 minutos', async () => {
@@ -99,7 +99,7 @@ describe('useInitialData', () => {
 
     const first = renderHook(() => useInitialData());
     await waitFor(() => expect(first.result.current.isLoading).toBe(false), { timeout: 4000 });
-    expect(localStorage.getItem('paporeto_bootstrap_v7')).not.toBeNull();
+    expect(localStorage.getItem('paporeto_bootstrap_v8')).not.toBeNull();
     first.unmount();
 
     const realNow = Date.now();
@@ -128,6 +128,48 @@ describe('useInitialData', () => {
     await waitFor(() => expect(result.current.politicians.map(p => p.id)).toEqual([204554, 5672]), { timeout: 15000 });
 
     expect(result.current.error).toContain('02/11/2026');
-    expect(localStorage.getItem('paporeto_bootstrap_v7')).toBeNull();
+    expect(localStorage.getItem('paporeto_bootstrap_v8')).toBeNull();
   }, 20000);
+});
+
+describe('usePoliticianProfile', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  const base = { id: 7001, name: 'Pessoa Teste', party: 'AAA', state: 'SP', role: 'Deputado Federal' };
+
+  it('já começa carregando enquanto o profile-cache não responde e desliga no fim', async () => {
+    let release = () => {};
+    const pending = new Promise<typeof notFound>(resolve => { release = () => resolve(notFound); });
+    vi.stubGlobal('fetch', vi.fn((url: string) => String(url).includes('/api/profile-cache') ? pending : Promise.resolve(notFound)));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const candidate = { ...base, hasApiIntegration: true } as never;
+    const renders: boolean[] = [];
+    const { result } = renderHook(() => {
+      const profile = usePoliticianProfile(candidate);
+      renders.push(profile.isLoadingDetails);
+      return profile;
+    });
+
+    expect(renders[0]).toBe(true);
+    expect(result.current.isLoadingDetails).toBe(true);
+    release();
+    await waitFor(() => expect(result.current.isLoadingDetails).toBe(false), { timeout: 15000 });
+  }, 20000);
+
+  it('sem integração nunca fica carregando', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(notFound));
+    const candidate = { ...base, id: 7002, role: 'Senador', hasApiIntegration: false } as never;
+    const renders: boolean[] = [];
+    renderHook(() => {
+      const profile = usePoliticianProfile(candidate);
+      renders.push(profile.isLoadingDetails);
+      return profile;
+    });
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(renders.every(value => value === false)).toBe(true);
+  });
 });

@@ -1,7 +1,8 @@
 import { Unzip, UnzipInflate } from 'fflate';
 import { readServerCache, writeServerCache } from './serverCache.js';
+import { quotaAmount } from '../../domain/legislative/expenses.js';
 
-export const CONGRESS_NUMBERS_CACHE_KEY = 'congress-numbers-v1';
+export const CONGRESS_NUMBERS_CACHE_KEY = 'congress-numbers-v2';
 export const CONGRESS_NUMBERS_TTL_MS = 36 * 60 * 60 * 1000;
 
 const SEATS = 513;
@@ -202,7 +203,7 @@ export const createQuotaBuilder = () => {
   return {
     add(record: CsvRecord) {
       if (!record.nuDeputadoId?.trim() || record.sgUF?.trim() === 'NA') return;
-      const value = parseMoney(record.vlrLiquido || '');
+      const value = quotaAmount(parseMoney(record.vlrDocumento || ''), parseMoney(record.vlrLiquido || ''));
       const month = Number(record.numMes);
       if (!Number.isFinite(value) || !Number.isInteger(month) || month < 1 || month > 12) return;
       total += value;
