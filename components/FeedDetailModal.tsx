@@ -63,7 +63,7 @@ const FeedDetailModal: React.FC<FeedDetailModalProps> = ({ item, politician, onC
     const [retryKey, setRetryKey] = useState(0);
     const [shareFeedback, setShareFeedback] = useState('');
 
-    const didacticContent = useMemo(() => getDidacticContext(item.title, item.description, item.type), [item]);
+    const didacticContent = useMemo(() => getDidacticContext(item.title, item.type === 'voto' ? item.originalDescription || item.description : item.description, item.type), [item]);
     const glossaryContent = useMemo(() => renderWithGlossary(didacticContent.text), [didacticContent.text]);
     const audioScript = useMemo(() => buildActivityAudioScript(item, didacticContent.text, politician), [item, didacticContent.text, politician]);
     const resolvedTitle = resolveFeedTitle(item.title, item.description);

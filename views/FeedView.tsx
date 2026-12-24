@@ -233,7 +233,7 @@ const FeedView: React.FC<FeedViewProps> = ({ politicians, feedItems, onSelectCan
                         {date && <span className="shrink-0 text-[13px] font-bold text-[#4A5A70] dark:text-slate-300">{date}</span>}
                       </span>
                       <span className="text-[17px] md:text-[19px] font-extrabold leading-snug text-midnight dark:text-white line-clamp-2 break-words">
-                        {item.type === 'evento' && item.description ? shortFeedTitle(item.description) : formatCardTitle(shortFeedTitle(resolveFeedTitle(item.title, item.description)), item.type)}
+                        {item.type === 'evento' && item.description ? shortFeedTitle(item.description) : item.type === 'voto' && item.propositionId ? item.title : formatCardTitle(shortFeedTitle(resolveFeedTitle(item.title, item.description)), item.type)}
                       </span>
                       <span className="mt-0.5 flex items-center justify-between gap-2">
                         <span className="flex min-w-0 flex-wrap gap-1.5">
