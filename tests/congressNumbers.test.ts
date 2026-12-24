@@ -85,6 +85,17 @@ describe('quota aggregation', () => {
     ]);
   });
 
+  it('corrects the inverted sign of vlrLiquido and keeps refunds subtracting', () => {
+    const builder = createQuotaBuilder();
+    parseCsv([
+      'txtDescricao;vlrDocumento;vlrLiquido;numMes;nuDeputadoId;sgUF',
+      'HOSPEDAGEM;100;-100;1;5;GO',
+      'HOSPEDAGEM;50;40;1;5;GO',
+      'HOSPEDAGEM;-30;30;1;5;GO',
+    ].join('\n')).forEach((r) => builder.add(r));
+    expect(builder.build(2026)!.total).toBe(110);
+  });
+
   it('keeps aircraft rental out of the Carros label', () => {
     expect(quotaLabel('LOCAÇÃO OU FRETAMENTO DE AERONAVES')).toBe('Locação ou fretamento de aeronaves');
   });
@@ -130,7 +141,7 @@ describe('/api/numbers', () => {
   });
 
   it('serves the cached payload with public cache headers', async () => {
-    await writeServerCache('congress-numbers-v1', { generatedAt: 'x', presence: null, quota: null, warnings: [] });
+    await writeServerCache('congress-numbers-v2', { generatedAt: 'x', presence: null, quota: null, warnings: [] });
     const response = createJsonResponse();
 
     await numbersHandler({ method: 'GET', headers: { 'x-forwarded-for': '10.0.0.2' } } as any, response.res as any);

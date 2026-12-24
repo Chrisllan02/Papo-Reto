@@ -224,6 +224,9 @@ export interface Party {
   ideology?: 'Esquerda' | 'Centro' | 'Direita'; // Calculado no frontend
 }
 
+export type SourceBlock = 'expenses' | 'fronts' | 'speeches' | 'occupations' | 'agenda';
+export type SourceState = 'ok' | 'failed';
+
 export interface Politician {
   id: number;
   name: string;
@@ -284,6 +287,9 @@ export interface Politician {
   percentage?: number; 
   externalLink?: string;
   timeline?: TimelineItem[]; 
+  spendingYear?: number;
+  hasMoreSpeeches?: boolean;
+  sourceState?: Partial<Record<SourceBlock, SourceState>>;
   hasApiIntegration: boolean; // Flag para indicar se os dados são reais (API) ou apenas informativos
 }
 
