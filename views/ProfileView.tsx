@@ -6,6 +6,7 @@ import { Skeleton, SkeletonFeedItem } from '../components/Skeleton';
 import { usePoliticianProfile } from '../hooks/useCamaraData';
 import { formatLocalDate, parseLocalDate } from '../utils/date';
 import { safeHttpUrl } from '../utils/url';
+import { countMetric, spendingMetric } from '../utils/profileMetrics';
 import {
   ActivityCard,
   AgendaWidget,
@@ -124,18 +125,21 @@ interface QuickMetricProps {
     value: string;
     hint: string;
     tone: string;
+    href?: string;
+    linkLabel?: string;
 }
 
-const QuickMetric: React.FC<QuickMetricProps> = ({ icon: Icon, label, value, hint, tone }) => (
+const QuickMetric: React.FC<QuickMetricProps> = ({ icon: Icon, label, value, hint, tone, href, linkLabel }) => (
     <div className="glass-surface rounded-2xl p-4 md:p-5 border border-white/60 dark:border-white/10 min-w-0">
         <div className="flex items-start gap-3">
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${tone}`}>
                 <Icon size={18} aria-hidden="true" />
             </div>
             <div className="min-w-0">
-                <p className="text-xs font-semibold text-subtle">{label}</p>
+                <p className="text-sm font-semibold text-subtle">{label}</p>
                 <p className={`${/\d/.test(String(value)) ? 'text-xl md:text-2xl' : 'text-base md:text-lg'} font-black text-midnight dark:text-white tracking-tight leading-tight`}>{value}</p>
-                <p className="text-xs font-medium text-muted leading-snug mt-1">{hint}</p>
+                <p className="text-sm font-medium text-muted leading-snug mt-1">{hint}</p>
+                {href && <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 min-h-[44px] text-sm font-semibold text-blue-700 dark:text-blue-300 hover:underline focus-visible:ring-4 focus-visible:ring-blue-500/40 rounded-lg">{linkLabel} <ExternalLink size={14} aria-hidden="true" /></a>}
             </div>
         </div>
     </div>
@@ -175,6 +179,11 @@ const DnaDonutChart: React.FC<{ categories: FrontCategory[]; total: number }> = 
         </div>
     );
 };
+
+const FILTER_TYPES = { propositions: 'bill', reported: 'report', votes: 'vote', speeches: 'speech' } as const;
+const FILTER_LABELS = { all: 'Tudo', propositions: 'Propostas', reported: 'Relatorias', votes: 'Votações', speeches: 'Discursos' } as const;
+const SENATE_MISSING = 'Este dado do Senado ainda não está no Papo Reto';
+const NOT_SHOWN = 'Ainda não mostramos aqui';
 
 const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, onBack }) => {
   const [profileTab, setProfileTab] = useState<'activities' | 'money'>('activities');
@@ -291,18 +300,16 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
       if (candidate.votingHistory) activities = [...activities, ...candidate.votingHistory.map(v => ({ ...v, _type: 'vote' }))];
       if (candidate.reportedBills) activities = [...activities, ...candidate.reportedBills.map(r => ({ ...r, _type: 'report' }))];
       if (candidate.speeches) activities = [...activities, ...candidate.speeches.map(s => ({ ...s, _type: 'speech' }))];
-      if (activityFilter !== 'all') {
-          if (activityFilter === 'propositions') activities = activities.filter(a => a._type === 'bill');
-          if (activityFilter === 'votes') activities = activities.filter(a => a._type === 'vote');
-          if (activityFilter === 'reported') activities = activities.filter(a => a._type === 'report');
-          if (activityFilter === 'speeches') activities = activities.filter(a => a._type === 'speech');
-      }
       return activities.sort((a, b) => {
           const diff = (parseLocalDate(b.date)?.getTime() ?? 0) - (parseLocalDate(a.date)?.getTime() ?? 0);
           if (diff !== 0) return diff;
           return String(b.date || '').localeCompare(String(a.date || ''));
       });
-  }, [candidate, activityFilter]);
+  }, [candidate]);
+
+  const availableFilters = (['propositions', 'reported', 'votes', 'speeches'] as const).filter(filter => combinedActivities.some(a => a._type === FILTER_TYPES[filter]));
+  const currentFilter = activityFilter !== 'all' && availableFilters.includes(activityFilter) ? activityFilter : 'all';
+  const visibleActivities = currentFilter === 'all' ? combinedActivities : combinedActivities.filter(a => a._type === FILTER_TYPES[currentFilter]);
 
   const commissionGroups = useMemo(() => {
       const titular: string[] = [];
@@ -334,15 +341,31 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
   }, [candidate.mandate]);
 
   const profileSummary = useMemo(() => {
-      const activitiesCount = (candidate.bills?.length || 0) + (candidate.votingHistory?.length || 0) + (candidate.reportedBills?.length || 0) + (candidate.speeches?.length || 0);
+      const speechesCount = candidate.speeches?.length || 0;
       const attendance = Math.round(displayStats.attendancePct || displayStats.plenary?.percentage || 0);
       const hasAttendance = Boolean(displayStats.plenary?.total || displayStats.totalSessions);
       const frontsCount = candidate.fronts?.length || 0;
       const spending = displayStats.spending || 0;
       const hasSourceData = candidate.hasApiIntegration !== false;
-      const hasSpendingData = hasSourceData && (spending > 0 || Boolean(candidate.detailedExpenses?.length) || Boolean(candidate.expensesBreakdown?.length));
-      return { activitiesCount, attendance, hasAttendance, frontsCount, spending, hasSourceData, hasSpendingData };
+      const hasSpendingData = hasSourceData && (spending !== 0 || Boolean(candidate.detailedExpenses?.length) || Boolean(candidate.expensesBreakdown?.length));
+      const spendingYear = candidate.spendingYear;
+      return { speechesCount, attendance, hasAttendance, frontsCount, spending, hasSourceData, hasSpendingData, spendingYear };
   }, [candidate, displayStats]);
+
+  const spendingPeriod = typeof selectedYear === 'number' ? selectedYear : profileSummary.spendingYear;
+  const isSenator = candidate.role?.startsWith('Senador') ?? false;
+  const currentYear = new Date().getFullYear();
+  const chamberPage = `https://www.camara.leg.br/deputados/${candidate.id}`;
+  const attendanceUrl = isSenator ? undefined : `${chamberPage}?ano=${spendingPeriod || currentYear}`;
+  const spendingUrl = isSenator ? undefined : spendingPeriod ? `${chamberPage}?ano=${spendingPeriod}` : chamberPage;
+  const missingHint = !profileSummary.hasSourceData && isSenator ? SENATE_MISSING : undefined;
+  const spendingText = (fractionDigits: number) => profileSummary.hasSourceData
+      ? spendingMetric({ spending: profileSummary.spending, hasSpendingData: profileSummary.hasSpendingData, state: candidate.sourceState?.expenses, isLoading: isLoadingDetails, fractionDigits })
+      : NOT_SHOWN;
+  const emptyText = (state: 'ok' | 'failed' | undefined, confirmed: string, failed: string) => {
+      if (!profileSummary.hasSourceData) return isSenator ? `${SENATE_MISSING}.` : `${NOT_SHOWN}.`;
+      return state === 'ok' ? confirmed : failed;
+  };
 
   const getStatusDisplay = () => {
       let statusText = "Em exercício";
@@ -439,36 +462,38 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
               <QuickMetric
                   icon={CheckCircle2}
                   label="Presença"
-                  value={profileSummary.hasAttendance ? `${profileSummary.attendance}%` : 'Não disponível'}
-                  hint={profileSummary.hasAttendance ? 'Base oficial do mandato' : 'A fonte oficial não informa presença consolidada'}
+                  value={profileSummary.hasAttendance ? `${profileSummary.attendance}%` : NOT_SHOWN}
+                  hint={profileSummary.hasAttendance ? 'Base oficial do mandato' : isSenator ? SENATE_MISSING : 'A Câmara publica a presença na página oficial'}
+                  href={profileSummary.hasAttendance ? undefined : attendanceUrl}
+                  linkLabel="Ver na Câmara"
                   tone="bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300"
               />
               <QuickMetric
                   icon={ScrollText}
-                  label="Atividades"
-                  value={profileSummary.hasSourceData ? profileSummary.activitiesCount.toLocaleString('pt-BR') : 'Sem dados da fonte'}
-                  hint="Propostas, votos, relatorias e discursos"
+                  label="Discursos"
+                  value={profileSummary.hasSourceData ? countMetric({ count: profileSummary.speechesCount, state: candidate.sourceState?.speeches, isLoading: isLoadingDetails, hasMore: candidate.hasMoreSpeeches }) : NOT_SHOWN}
+                  hint={missingHint ?? 'Nos últimos 12 meses'}
                   tone="bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300"
               />
               <QuickMetric
                   icon={Flag}
                   label="Frentes"
-                  value={profileSummary.hasSourceData ? profileSummary.frontsCount.toLocaleString('pt-BR') : 'Sem dados da fonte'}
-                  hint="Temas de atuação parlamentar"
+                  value={profileSummary.hasSourceData ? countMetric({ count: profileSummary.frontsCount, state: candidate.sourceState?.fronts, isLoading: isLoadingDetails }) : NOT_SHOWN}
+                  hint={missingHint ?? 'Temas de atuação parlamentar'}
                   tone="bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
               />
               <QuickMetric
                   icon={Wallet}
                   label="Custos"
-                  value={profileSummary.hasSpendingData ? profileSummary.spending.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }) : 'Sem dados da fonte'}
-                  hint={selectedYear === 'total' ? 'Total disponível' : `Recorte de ${selectedYear}`}
+                  value={spendingText(0)}
+                  hint={missingHint ?? (spendingPeriod ? `Cota parlamentar em ${spendingPeriod}` : 'Cota parlamentar')}
                   tone="bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
               />
           </section>
 
           <div className="flex flex-col gap-6 animate-in slide-in-from-bottom-4 fade-in duration-500">
               <BioCard candidate={candidate} isLoading={isLoadingDetails} />
-              <StatsCard displayStats={displayStats} selectedYear={selectedYear} setSelectedYear={setSelectedYear} availableYears={availableYears} commissionGroups={commissionGroups} isLoading={isLoadingDetails} mandateInfo={mandateInfo} loadingStatus={loadingStatus} hasSpendingData={profileSummary.hasSpendingData} />
+              <StatsCard displayStats={displayStats} selectedYear={selectedYear} setSelectedYear={setSelectedYear} availableYears={availableYears} commissionGroups={commissionGroups} isLoading={isLoadingDetails} mandateInfo={mandateInfo} loadingStatus={loadingStatus} spendingText={spendingText(2)} spendingPeriod={spendingPeriod} isSenator={isSenator} attendanceUrl={attendanceUrl} />
           </div>
 
           <div className="min-w-0">
@@ -488,7 +513,7 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
 
                             {candidate.votes && Object.keys(candidate.votes).length > 0 && <VotesSummaryWidget votes={candidate.votes} />}
 
-                            {(activityFilter === 'all' || activityFilter === 'speeches') && candidate.speeches && candidate.speeches.length > 0 && <WordCloudWidget speeches={candidate.speeches} />}
+                            {(currentFilter === 'all' || currentFilter === 'speeches') && candidate.speeches && candidate.speeches.length > 0 && <WordCloudWidget speeches={candidate.speeches} />}
 
                             <div className="glass-panel rounded-2xl p-6 md:p-10 animate-in fade-in mb-8">
                                 <h3 className="font-semibold text-blue-900 dark:text-white text-lg mb-8 border-b border-gray-100 dark:border-gray-700 pb-4 flex items-center gap-2"><Flag size={20} className="text-blue-500 dark:text-blue-400"/> Frentes parlamentares</h3>
@@ -544,7 +569,7 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
                                             </div>
                                         </div>
                                     </div>
-                                ) : <div className="text-center py-6 text-gray-600 dark:text-gray-400 font-medium text-sm">Nenhuma frente parlamentar registrada.</div>)}
+                                ) : <div className="text-center py-6 text-gray-600 dark:text-gray-400 font-medium text-sm">{emptyText(candidate.sourceState?.fronts, 'Nenhuma frente parlamentar registrada.', 'Não conseguimos consultar as frentes agora. Tente de novo mais tarde.')}</div>)}
                             </div>
 
                             <div className="glass-panel rounded-2xl p-6 md:p-10 animate-in fade-in mb-8">
@@ -566,13 +591,13 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
                                     ) : <div className="text-center py-10 text-gray-600 dark:text-gray-400 font-medium text-sm">Informações de carreira não disponíveis na base oficial.</div>)}
                             </div>
 
-                            <div className="mb-6 flex gap-2 overflow-x-auto scrollbar-hide pb-2">
-                                {['all', 'propositions', 'reported', 'votes', 'speeches'].map(f => (
-                                    <button key={f} type="button" aria-pressed={activityFilter === f} onClick={() => setActivityFilter(f as any)} className={`focus-visible:ring-4 focus-visible:ring-blue-500/40 px-5 min-h-[44px] rounded-xl text-sm font-medium whitespace-nowrap border transition-colors ${activityFilter === f ? 'bg-blue-600 text-white border-blue-600' : 'bg-white/50 dark:bg-midnight/50 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-midnight'}`}>{f === 'all' ? 'Tudo' : f === 'propositions' ? 'Propostas' : f === 'reported' ? 'Relatorias' : f === 'votes' ? 'Votações' : 'Discursos'}</button>
+                            {availableFilters.length > 1 && <div className="mb-6 flex gap-2 overflow-x-auto scrollbar-hide pb-2">
+                                {(['all', ...availableFilters] as const).map(f => (
+                                    <button key={f} type="button" aria-pressed={currentFilter === f} onClick={() => setActivityFilter(f)} className={`focus-visible:ring-4 focus-visible:ring-blue-500/40 px-5 min-h-[44px] rounded-xl text-sm font-medium whitespace-nowrap border transition-colors ${currentFilter === f ? 'bg-blue-600 text-white border-blue-600' : 'bg-white/50 dark:bg-midnight/50 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-midnight'}`}>{FILTER_LABELS[f]}</button>
                                 ))}
-                            </div>
+                            </div>}
                             <div className="space-y-4">
-                                {isLoadingDetails && combinedActivities.length === 0 ? <><SkeletonFeedItem /><SkeletonFeedItem /><SkeletonFeedItem /></> : (combinedActivities.length > 0 ? combinedActivities.map((item, i) => <ActivityCard key={`${item._type}-${item.id ?? `${item.date}-${i}`}`} item={item} />) : <div className="text-center py-24 text-gray-600 dark:text-gray-400 text-sm font-medium">Nenhuma atividade encontrada neste filtro</div>)}
+                                {isLoadingDetails && visibleActivities.length === 0 ? <><SkeletonFeedItem /><SkeletonFeedItem /><SkeletonFeedItem /></> : (visibleActivities.length > 0 ? visibleActivities.map((item, i) => <ActivityCard key={`${item._type}-${item.id ?? `${item.date}-${i}`}`} item={item} />) : <div className="text-center py-24 text-gray-600 dark:text-gray-400 text-sm font-medium">{emptyText(candidate.sourceState?.speeches, 'Nenhum discurso registrado nos últimos 12 meses.', 'Não conseguimos consultar os discursos agora. Tente de novo mais tarde.')}</div>)}
                             </div>
                         </div>
                     )}
@@ -580,8 +605,10 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
                          <div className="space-y-6 md:space-y-10">
                              {isLoadingDetails && displayStats.spending === 0 ? <Skeleton className="h-64 w-full rounded-2xl" /> : (
                                  <div className="bg-gradient-to-br from-green-50/50 to-green-100/50 dark:from-green-900/30 dark:to-green-900/10 px-8 py-12 md:py-20 rounded-2xl border border-green-200/50 dark:border-green-800/50 text-center relative overflow-hidden animate-in fade-in slide-in-from-bottom-2">
-                                     <p className="text-sm font-semibold text-green-800 dark:text-green-300 mb-3">{selectedYear === 'total' ? 'Recursos públicos utilizados (total)' : `Recursos utilizados em ${selectedYear}`}</p>
-                                     <p className="text-4xl md:text-7xl font-black text-green-800 dark:text-green-400 tracking-tighter">{profileSummary.hasSpendingData ? `R$ ${displayStats.spending.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Sem dados da fonte'}</p>
+                                     <p className="text-sm font-semibold text-green-800 dark:text-green-300 mb-3">{spendingPeriod ? `Cota parlamentar usada em ${spendingPeriod}` : 'Cota parlamentar usada'}</p>
+                                     <p className={`${/\d/.test(spendingText(2)) ? 'text-4xl md:text-7xl' : 'text-xl md:text-3xl'} font-black text-green-800 dark:text-green-400 tracking-tighter`}>{spendingText(2)}</p>
+                                     <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mt-4 max-w-xl mx-auto">Dinheiro público para o trabalho do mandato, como passagem, combustível, escritório e divulgação. Não inclui salário nem equipe.</p>
+                                     {spendingUrl && <a href={spendingUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 min-h-[44px] mt-2 text-sm font-semibold text-blue-700 dark:text-blue-300 hover:underline focus-visible:ring-4 focus-visible:ring-blue-500/40 rounded-lg">Conferir na Câmara <ExternalLink size={14} aria-hidden="true" /></a>}
                                  </div>
                              )}
 
@@ -600,7 +627,7 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
                                           <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-6 border-b border-gray-50 dark:border-white/5 pb-3">Detalhamento dos gastos</h4>
                                           <div className="space-y-4 md:space-y-6">
                                               {candidate.expensesBreakdown.map((exp) => (
-                                                  <a key={exp.type} href={`https://www.camara.leg.br/deputados/${candidate.id}/despesas`} target="_blank" rel="noopener noreferrer" title="Ver fonte oficial na Câmara" className="flex flex-col sm:flex-row sm:items-center justify-between p-4 md:p-6 bg-gray-50/50 dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10 hover:bg-white/80 dark:hover:bg-white/10 hover:border-blue-200 dark:hover:border-blue-900 transition-colors group cursor-pointer">
+                                                  <a key={exp.type} href={spendingUrl} target="_blank" rel="noopener noreferrer" title="Ver fonte oficial na Câmara" className="flex flex-col sm:flex-row sm:items-center justify-between p-4 md:p-6 bg-gray-50/50 dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10 hover:bg-white/80 dark:hover:bg-white/10 hover:border-blue-200 dark:hover:border-blue-900 transition-colors group cursor-pointer">
                                                       <div className="flex items-center gap-4 mb-2 sm:mb-0"><div className="w-12 h-12 rounded-2xl bg-white/50 dark:bg-gray-700/50 flex items-center justify-center text-blue-600 dark:text-blue-300"><Banknote size={24} aria-hidden="true" /></div><div><span className="text-sm font-semibold text-gray-700 dark:text-gray-200 line-clamp-3 group-hover:text-blue-700 dark:group-hover:text-blue-300 transition-colors block">{exp.type}</span><span className="text-xs font-medium text-gray-600 dark:text-gray-400 flex items-center gap-1">Fonte oficial <ExternalLink size={12} aria-hidden="true"/></span></div></div>
                                                       <div className="flex items-center justify-between sm:justify-end gap-6 pl-16 sm:pl-0"><div className="text-right"><span className="text-sm md:text-lg font-black text-blue-700 dark:text-blue-300 whitespace-nowrap">R$ {exp.value.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span><div className="w-full bg-[#DBE64C] dark:bg-gray-700 h-1.5 rounded-full mt-1.5 overflow-hidden" aria-hidden="true"><div className="bg-[#1E488F] h-full rounded-full" style={{ width: `${exp.percent}%` }}></div></div></div></div>
                                                   </a>
@@ -666,7 +693,7 @@ const ProfileView: React.FC<ProfileViewProps> = ({ candidate: initialCandidate, 
                                             </div>
                                         ))}
                                     </div>
-                                    <div className="mt-4 text-center"><a href={`https://www.camara.leg.br/deputados/${candidate.id}/despesas`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 min-h-[44px] text-xs font-semibold text-blue-700 dark:text-blue-300 hover:underline focus-visible:ring-4 focus-visible:ring-blue-500/40 rounded-lg">Ver todas as despesas no portal da Câmara <ExternalLink size={12} aria-hidden="true" /></a></div>
+                                    <div className="mt-4 text-center"><a href={spendingUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 min-h-[44px] text-xs font-semibold text-blue-700 dark:text-blue-300 hover:underline focus-visible:ring-4 focus-visible:ring-blue-500/40 rounded-lg">Ver todas as despesas no portal da Câmara <ExternalLink size={12} aria-hidden="true" /></a></div>
                                 </section>
                              )}
 

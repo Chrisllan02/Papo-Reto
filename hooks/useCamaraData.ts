@@ -43,7 +43,7 @@ type BootstrapCacheData = {
 };
 
 const SEX_CACHE_KEY = 'paporeto_sex_cache_v1';
-const BOOTSTRAP_CACHE_KEY = 'paporeto_bootstrap_v7';
+const BOOTSTRAP_CACHE_KEY = 'paporeto_bootstrap_v8';
 const BOOTSTRAP_CACHE_TTL = 1000 * 60 * 60 * 12; // 12 horas
 const BOOTSTRAP_PARTIAL_CACHE_TTL = 1000 * 60 * 10;
 const MIN_DEPUTIES = 460;
@@ -374,9 +374,19 @@ export const useInitialData = () => {
 };
 
 // --- Hook para Perfil Detalhado (Progressive Enrichment) ---
+const hasDetailedData = (politician: Politician) => Boolean(
+    politician.expensesBreakdown?.length
+    || politician.detailedExpenses?.length
+    || politician.votingHistory?.length
+    || politician.fronts?.length
+);
+
+const needsDetailedData = (politician: Politician | null) =>
+    Boolean(politician?.hasApiIntegration) && !hasDetailedData(politician!);
+
 export const usePoliticianProfile = (initialCandidate: Politician | null) => {
     const [candidate, setCandidate] = useState<Politician | null>(initialCandidate);
-    const [isLoadingDetails, setIsLoadingDetails] = useState(false);
+    const [isLoadingDetails, setIsLoadingDetails] = useState(() => needsDetailedData(initialCandidate));
     const [loadingStatus, setLoadingStatus] = useState<string>("Carregando...");
 
     useEffect(() => {
@@ -385,6 +395,7 @@ export const usePoliticianProfile = (initialCandidate: Politician | null) => {
         if (!initialCandidate) {
             // eslint-disable-next-line react-hooks/set-state-in-effect -- reinicia o perfil antes de buscar os dados externos
             setCandidate(null);
+            setIsLoadingDetails(false);
             return () => {
                 cancelled = true;
             };
@@ -394,14 +405,12 @@ export const usePoliticianProfile = (initialCandidate: Politician | null) => {
         if (initialCandidate.id !== candidate?.id) {
             setCandidate(initialCandidate);
         }
+        setIsLoadingDetails(needsDetailedData(initialCandidate));
 
         const loadDeepData = async () => {
             // Check if we already have detailed data (expenses, votes history)
             // This prevents re-fetching if user navigates back and forth quickly
-            const hasFullData = (initialCandidate.expensesBreakdown && initialCandidate.expensesBreakdown.length > 0)
-                || (initialCandidate.detailedExpenses && initialCandidate.detailedExpenses.length > 0)
-                || (initialCandidate.votingHistory && initialCandidate.votingHistory.length > 0)
-                || (initialCandidate.fronts && initialCandidate.fronts.length > 0);
+            const hasFullData = hasDetailedData(initialCandidate);
 
             const cacheKey = getFullProfileCacheKey(initialCandidate.id);
             let staleLocalProfile: Politician | null = null;
@@ -414,8 +423,8 @@ export const usePoliticianProfile = (initialCandidate: Politician | null) => {
                         staleLocalProfile = data as Politician;
                         if (cancelled) return;
                         setCandidate(data);
+                        setIsLoadingDetails(false);
                         if (age < PROFILE_DETAIL_FRESH_TTL) {
-                            setIsLoadingDetails(false);
                             return;
                         }
                     }
