@@ -57,7 +57,7 @@ Cada leitura relevante mantém acesso à fonte oficial. O objetivo não é subst
 | Compare a composição política e navegue entre partidos e representantes. | Consulte mandato, vínculos oficiais, agenda, despesas e atuação sem dados simulados. |
 
 <a href="https://papo-reto-beige.vercel.app/">
-  <img src="docs/readme/preview-graficos.png" alt="Gráficos e explicação visual da estrutura política brasileira" width="100%" />
+  <img src="docs/readme/preview-graficos.png" alt="Números do Congresso: cadeiras por partido, espectro político e mulheres no Congresso" width="100%" />
 </a>
 
 <details>
@@ -68,7 +68,7 @@ Cada leitura relevante mantém acesso à fonte oficial. O objetivo não é subst
 | Mural legislativo | Atividades recentes, filtros temáticos, contexto cidadão, recorte local e links oficiais. |
 | Políticos e partidos | Busca, filtros, composição partidária e navegação por representantes. |
 | Perfil parlamentar | Dados biográficos oficiais, mandato, vínculos, agenda, frentes, trajetória e despesas. |
-| Gráficos | Cenário partidário, força regional, representatividade e estrutura didática dos poderes. |
+| Números | Cenário partidário, força regional, representatividade e estrutura didática dos poderes. |
 | Guia cidadão | Conteúdo educativo gerado a partir de pautas reais e acervo histórico. |
 | Acessibilidade | Modo escuro, alto contraste, ajuste de fonte e navegação responsiva. |
 

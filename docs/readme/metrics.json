@@ -1,21 +1,19 @@
 {
-  "generatedAt": "2026-11-04T19:54:46.704Z",
+  "generatedAt": "2026-12-28T01:56:46.651Z",
   "appUrl": "https://papo-reto-beige.vercel.app",
   "health": {
     "ok": true,
     "service": "paporeto",
-    "timestamp": "2026-11-04T19:54:22.950Z",
+    "timestamp": "2026-12-28T01:56:46.570Z",
     "integrations": {
-      "ai": false,
-      "profileBlobCache": false,
       "legislativeProxy": true
     }
   },
   "counts": {
     "politicians": 594,
-    "feedItems": 10,
+    "feedItems": 30,
     "parties": 21,
-    "dependencies": 8,
+    "dependencies": 10,
     "devDependencies": 20
   }
 }
