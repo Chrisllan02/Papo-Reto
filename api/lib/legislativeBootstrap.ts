@@ -1,5 +1,5 @@
 import type { EducationalArticle, FeedCategory, FeedItem, Party, Politician } from '../../types';
-import { detectLegislativeCategory } from '../../domain/legislative/classification.js';
+import { indexPropositions, OFFICIAL_THEMES, PROPOSAL_TYPES, hasClearOutcome, votingPropositionId, votingTitle } from '../../domain/legislative/feed.js';
 import { cleanText, deputyRole, formatBrazilianDate, formatPersonName, normalizeSex, stableNegativeId } from '../../domain/legislative/text.js';
 import type { SexCode } from '../../domain/legislative/text.js';
 import { createCircuitBreaker, hostOf, jitteredDelay } from '../../domain/legislative/upstream.js';
@@ -10,6 +10,7 @@ const BASE_URL_CAMARA = 'https://dadosabertos.camara.leg.br/api/v2';
 const APP_ORIGIN = (process.env.APP_PUBLIC_URL || 'https://papo-reto-beige.vercel.app').replace(/\/+$/, '');
 const CAMARA_PROXY_BASE_URL = `${APP_ORIGIN}/api/camara`;
 const UPSTREAM_TIMEOUT_MS = 15000;
+const OPTIONAL_TIMEOUT_MS = 6_000;
 const SENADO_TIMEOUT_MS = 12000;
 const DEPUTY_DETAIL_TIMEOUT_MS = 2500;
 const DEPUTY_SEX_ENRICHMENT_CONCURRENCY = 24;
@@ -45,8 +46,6 @@ export type LegislativeBootstrap = {
 };
 
 const normalize = (text: string) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-const detectCategory = (text: string): FeedCategory => detectLegislativeCategory(text);
 
 const sentenceCase = (text: string) => {
   const cleaned = text.trim().replace(/\s+/g, ' ');
@@ -143,7 +142,6 @@ const buildEventItem = (event: any): FeedItem | null => {
     nextStep,
     status: event.situacao || undefined,
     sourceUrl: `https://www.camara.leg.br/eventos-sessoes-e-reunioes/evento/${event.id}`,
-    category: detectCategory(`${topic} ${originalDescription}`),
     organ,
     location,
     eventUrl: event.urlRegistro,
@@ -153,9 +151,10 @@ const buildEventItem = (event: any): FeedItem | null => {
   } as FeedItem;
 };
 
+const limitSummary = (summary: string) => summary.length > 180 ? `${summary.slice(0, 177).trim()}...` : summary;
+
 const buildLegislativeInsight = (kind: 'vote' | 'proposition', text?: string | null) => {
   const cleaned = sentenceCase(cleanOfficialText(text || ''));
-  const category = detectCategory(cleaned);
   const base = cleaned || 'Movimentação legislativa registrada pela Câmara.';
   const summary = kind === 'proposition'
     ? `Nova proposta apresentada: ${base}`
@@ -168,10 +167,9 @@ const buildLegislativeInsight = (kind: 'vote' | 'proposition', text?: string | n
     : 'Verificar o resultado, os votos e se a matéria segue para nova etapa.';
 
   return {
-    summary: summary.length > 180 ? `${summary.slice(0, 177).trim()}...` : summary,
+    summary: limitSummary(summary),
     whyItMatters,
     nextStep,
-    category,
   };
 };
 
@@ -365,7 +363,7 @@ const RETRY_BASE_DELAY_MS = 500;
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-const fetchJson = async <T>(url: string, timeoutMs = UPSTREAM_TIMEOUT_MS, retries = 1, allowProxyFallback = true): Promise<T | null> => {
+const fetchJson = async <T>(url: string, timeoutMs = UPSTREAM_TIMEOUT_MS, retries = 1, allowProxyFallback = true, trackFailure = true): Promise<T | null> => {
   const host = hostOf(url);
   const fallback = () => {
     const proxyUrl = allowProxyFallback ? getCamaraProxyUrl(url) : null;
@@ -385,9 +383,9 @@ const fetchJson = async <T>(url: string, timeoutMs = UPSTREAM_TIMEOUT_MS, retrie
       if (!recoverable) return null;
       if (retries > 0) {
         await wait(jitteredDelay(RETRY_BASE_DELAY_MS));
-        return fetchJson<T>(url, timeoutMs, retries - 1, allowProxyFallback);
+        return fetchJson<T>(url, timeoutMs, retries - 1, allowProxyFallback, trackFailure);
       }
-      upstreamBreaker.recordFailure(host);
+      if (trackFailure) upstreamBreaker.recordFailure(host);
       return fallback();
     }
     upstreamBreaker.recordSuccess(host);
@@ -395,9 +393,9 @@ const fetchJson = async <T>(url: string, timeoutMs = UPSTREAM_TIMEOUT_MS, retrie
   } catch {
     if (retries > 0) {
       await wait(jitteredDelay(RETRY_BASE_DELAY_MS));
-      return fetchJson<T>(url, timeoutMs, retries - 1, allowProxyFallback);
+      return fetchJson<T>(url, timeoutMs, retries - 1, allowProxyFallback, trackFailure);
     }
-    upstreamBreaker.recordFailure(host);
+    if (trackFailure) upstreamBreaker.recordFailure(host);
     return fallback();
   }
 };
@@ -572,37 +570,76 @@ const brasiliaDateDaysAgo = (days: number) => {
   return date.toISOString().slice(0, 10);
 };
 
+const fetchVotedPropositions = async (votes: any[]) => {
+  const ids = Array.from(new Set(votes.map(votedPropositionId).filter((id): id is number => Boolean(id))));
+  if (ids.length === 0) return indexPropositions([]);
+  const data = await fetchJson<{ dados?: any[] }>(`${BASE_URL_CAMARA}/proposicoes?id=${ids.join(',')}&itens=100`, OPTIONAL_TIMEOUT_MS, 0, false, false);
+  return indexPropositions(data?.dados);
+};
+
+const votedPropositionId = (vote: any): number | undefined =>
+  Number(vote.uriProposicaoObjeto?.split('/').pop()) || votingPropositionId(vote.id);
+
+const fetchOfficialCategories = async (ids: number[]) => {
+  const categories = new Map<number, FeedCategory>();
+  if (ids.length === 0) return categories;
+  const results = await Promise.all(OFFICIAL_THEMES.map(({ codes }) => fetchJson<{ dados?: any[] }>(
+    `${BASE_URL_CAMARA}/proposicoes?id=${ids.join(',')}&codTema=${codes.join(',')}&itens=100`,
+    OPTIONAL_TIMEOUT_MS,
+    0,
+    false,
+    false
+  )));
+  results.forEach((data, index) => {
+    (data?.dados || []).forEach((row) => {
+      if (!categories.has(row.id)) categories.set(row.id, OFFICIAL_THEMES[index].category);
+    });
+  });
+  return categories;
+};
+
 const fetchFeed = async (): Promise<{ items: FeedItem[]; warnings: string[] }> => {
   const dateStrVotes = brasiliaDateDaysAgo(30);
   const dateStr = brasiliaDateDaysAgo(7);
 
   const [votesData, propsData, eventsData] = await Promise.all([
     fetchJson<{ dados?: any[] }>(`${BASE_URL_CAMARA}/votacoes?ordem=DESC&ordenarPor=dataHoraRegistro&dataInicio=${dateStrVotes}&itens=15`),
-    fetchJson<{ dados?: any[] }>(`${BASE_URL_CAMARA}/proposicoes?ordem=DESC&ordenarPor=id&dataApresentacaoInicio=${dateStr}&itens=15`),
+    fetchJson<{ dados?: any[] }>(`${BASE_URL_CAMARA}/proposicoes?siglaTipo=${PROPOSAL_TYPES}&ordem=DESC&ordenarPor=id&dataApresentacaoInicio=${dateStr}&itens=15`),
     fetchJson<{ dados?: any[] }>(`${BASE_URL_CAMARA}/eventos?ordem=DESC&ordenarPor=dataHoraInicio&dataInicio=${dateStr}&itens=20`),
   ]);
 
+  const voted = await fetchVotedPropositions(votesData?.dados || []);
+  const categories = await fetchOfficialCategories(Array.from(new Set([
+    ...(propsData?.dados || []).map((p) => p.id),
+    ...(votesData?.dados || []).map(votedPropositionId).filter(Boolean),
+  ])));
+
   const votes = (votesData?.dados || []).map((v) => {
-    const propId = v.uriProposicaoObjeto?.split('/').pop();
+    const propId = votedPropositionId(v);
+    const proposal = voted.get(propId || 0);
+    const clearOutcome = hasClearOutcome(v.descricao);
+    const officialText = cleanText(v.descricao);
     const insight = buildLegislativeInsight('vote', v.descricao);
     return {
       id: stableNegativeId(String(v.id)),
       type: 'voto',
-      title: `${v.siglaOrgao} ${v.uri ? v.uri.split('/').pop() : ''}`,
+      title: propId
+        ? votingTitle(v.descricao, proposal)
+        : `${v.siglaOrgao} ${v.uri ? v.uri.split('/').pop() : ''}`,
       date: formatBrazilianDate(v.dataHoraRegistro),
-      description: cleanText(v.descricao),
+      description: cleanText(proposal?.ementa) || officialText,
       originalDescription: cleanOfficialText(v.descricao),
-      summary: insight.summary,
+      summary: proposal ? limitSummary(`${proposal.code}: ${officialText}`) : insight.summary,
       whyItMatters: insight.whyItMatters,
       nextStep: insight.nextStep,
-      status: v.aprovacao === 1 ? 'Aprovado' : v.aprovacao === 0 ? 'Rejeitado' : undefined,
+      status: !clearOutcome ? undefined : v.aprovacao === 1 ? 'Aprovado' : v.aprovacao === 0 ? 'Rejeitado' : undefined,
       sourceUrl: propId
         ? `https://www.camara.leg.br/propostas-legislativas/${propId}`
         : `https://www.camara.leg.br/busca-portal?contexto=votacoes&q=${encodeURIComponent(v.descricao)}`,
-      category: insight.category,
-      propositionId: propId ? parseInt(propId, 10) : undefined,
+      category: categories.get(propId || 0),
+      propositionId: propId,
       organ: v.siglaOrgao,
-      approval: v.aprovacao,
+      approval: clearOutcome ? v.aprovacao : undefined,
       eventUrl: v.uriEvento,
       priority: 40 + (propId ? 10 : 0),
     } as FeedItem;
@@ -623,7 +660,7 @@ const fetchFeed = async (): Promise<{ items: FeedItem[]; warnings: string[] }> =
       nextStep: insight.nextStep,
       status: 'Tramitação',
       sourceUrl: `https://www.camara.leg.br/propostas-legislativas/${p.id}`,
-      category: insight.category,
+      category: categories.get(p.id),
       fullTextUrl: p.urlInteiroTeor,
       priority: 35,
     } as FeedItem;

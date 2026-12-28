@@ -74,6 +74,13 @@ const DataTransparencyModal: React.FC<DataTransparencyModalProps> = ({ onClose }
                             <p className="font-bold text-sm text-midnight dark:text-white">Dados abertos do Senado</p>
                         </div>
                     </a>
+                </div>
+            </div>
+
+            <div>
+                <h4 className="font-semibold text-midnight dark:text-white text-sm mb-2">Consulte também</h4>
+                <p className="text-sm text-subtle mb-4">O Papo Reto ainda não traz dados do TSE. No site oficial você encontra bens declarados e contas de campanha.</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <a href="https://divulgacandcontas.tse.jus.br/" target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 p-4 border border-slate-200/70 dark:border-white/10 rounded-2xl hover:bg-slate-50 dark:hover:bg-white/5 transition-colors focus-visible:ring-4 focus-visible:ring-blue-500/40">
                         <div className="w-10 h-10 bg-yellow-100 text-yellow-800 rounded-full flex items-center justify-center"><Scale size={20} aria-hidden="true" /></div>
                         <div>

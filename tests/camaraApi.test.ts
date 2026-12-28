@@ -139,7 +139,7 @@ describe('camaraApi com fetch simulado', () => {
     }));
 
     const feed = await fetchGlobalVotacoes();
-    const vote = feed.find(item => item.title.startsWith('PLEN'))!;
+    const vote = feed.find(item => item.title === 'Votação sem proposição (PL 1/2024)')!;
     const proposition = feed.find(item => item.title === 'PL 1/2024')!;
 
     expect(proposition.type).toBe('proposicao');
@@ -154,7 +154,7 @@ describe('camaraApi com fetch simulado', () => {
     expect(proposition.date).toBeUndefined();
     expect(feed.every(item => (item.status as string | undefined) !== 'Concluído')).toBe(true);
 
-    const voteWithProposition = feed.find(item => item.title.startsWith('CCJC'))!;
+    const voteWithProposition = feed.find(item => item.title === 'Aprovada a PEC 45/2019')!;
     expect(voteWithProposition.propositionId).toBe(2196833);
     expect(voteWithProposition.politicianId).toBeUndefined();
     expect(voteWithProposition.description).toBe('Aprovada a PEC 45/2019');
@@ -294,6 +294,68 @@ describe('camaraApi com fetch simulado', () => {
       expect(result.expensesBreakdown!.reduce((sum, e) => sum + e.percent, 0)).toBeCloseTo(100);
     });
 
+    it('soma certo com líquido de sinal trocado e devolução', async () => {
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        const decoded = decodeURIComponent(String(url));
+        if (decoded.includes('profile-cache')) return jsonResponse({}, false);
+        if (decoded.includes('/despesas')) return jsonResponse({ dados: [
+          { valorDocumento: 100, valorLiquido: -100, tipoDespesa: 'Combustíveis' },
+          { valorDocumento: 50, valorLiquido: 40, tipoDespesa: 'Telefonia' },
+          { valorDocumento: -30, valorLiquido: 30, tipoDespesa: 'Passagens' },
+        ] });
+        return jsonResponse({ dados: [] });
+      }));
+
+      const result = await enrichPoliticianData({ ...basePolitician, id: 83 });
+
+      expect(result.stats.spending).toBe(110);
+      expect(result.detailedExpenses!.map(e => e.value)).toEqual([100, 40, -30]);
+    });
+
+    it('pede o ano corrente, cai para o anterior quando vazio e pede discursos com período', async () => {
+      const year = Number(getBrazilDateString().slice(0, 4));
+      const urls: string[] = [];
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        const decoded = decodeURIComponent(String(url));
+        urls.push(decoded);
+        if (decoded.includes('profile-cache')) return jsonResponse({}, false);
+        if (decoded.includes('/despesas')) {
+          return jsonResponse({ dados: decoded.includes(`ano=${year - 1}`) ? [{ valorDocumento: 10, valorLiquido: 10 }] : [] });
+        }
+        return jsonResponse({ dados: [] });
+      }));
+
+      const result = await enrichPoliticianData({ ...basePolitician, id: 84 });
+
+      expect(urls.filter(u => u.includes('/despesas')).map(u => u.match(/ano=(\d{4})/)?.[1])).toEqual([String(year), String(year - 1)]);
+      expect(result.spendingYear).toBe(year - 1);
+      expect(result.stats.spending).toBe(10);
+      const speechesUrl = urls.find(u => u.includes('/discursos'))!;
+      expect(speechesUrl).toContain(`dataInicio=${getBrazilDateString(365)}`);
+      expect(speechesUrl).toContain(`dataFim=${getBrazilDateString()}`);
+    });
+
+    it('distingue fonte que falhou de fonte que respondeu vazia', async () => {
+      const routesWithFronts = (fronts: unknown) => vi.fn(async (url: string) => {
+        const decoded = decodeURIComponent(String(url));
+        if (decoded.includes('profile-cache')) return jsonResponse({}, false);
+        if (decoded.includes('/frentes')) return fronts;
+        return jsonResponse({ dados: [] });
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      vi.stubGlobal('fetch', routesWithFronts({ ok: false, status: 403, json: async () => ({}) }));
+      const failed = await enrichPoliticianData({ ...basePolitician, id: 85 });
+      vi.stubGlobal('fetch', routesWithFronts(jsonResponse({}, false)));
+      const notFound = await enrichPoliticianData({ ...basePolitician, id: 86 });
+      vi.stubGlobal('fetch', routesWithFronts(jsonResponse({ dados: [] })));
+      const empty = await enrichPoliticianData({ ...basePolitician, id: 87 });
+
+      expect(failed.sourceState?.fronts).toBe('failed');
+      expect(notFound.sourceState?.fronts).toBe('failed');
+      expect(empty.sourceState?.fronts).toBe('ok');
+    });
+
     it('não apresenta total quando o teto de páginas é atingido', async () => {
       vi.stubGlobal('fetch', vi.fn(async (url: string) => {
         const decoded = decodeURIComponent(String(url));
@@ -331,6 +393,23 @@ describe('camaraApi com fetch simulado', () => {
       expect(result.detailedExpenses).toHaveLength(1);
       expect(JSON.parse(localStorage.getItem(getFullProfileCacheKey(80))!).timestamp).toBe(staleTimestamp);
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    });
+
+    it('resposta 404 não apaga o dado bom do cache antigo', async () => {
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        const decoded = decodeURIComponent(String(url));
+        if (decoded.includes('profile-cache')) return init?.method === 'POST' ? jsonResponse({}) : jsonResponse({}, false);
+        if (decoded.includes('/despesas') || decoded.includes('/frentes')) return { ok: false, status: 404, json: async () => ({}) };
+        return routes(url);
+      }));
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const stale = { ...basePolitician, id: 88, stats: { spending: 999, projects: 0 }, fronts: [{ id: 1, title: 'Frente antiga' }] };
+      localStorage.setItem(getFullProfileCacheKey(88), JSON.stringify({ data: stale, timestamp: Date.now() - 1000 * 60 * 60 * 30 }));
+
+      const result = await enrichPoliticianData({ ...basePolitician, id: 88 });
+
+      expect(result.fronts).toEqual(stale.fronts);
+      expect(result.stats.spending).toBe(999);
     });
 
     it('prefetch com falha não marca o perfil como pré-carregado', async () => {

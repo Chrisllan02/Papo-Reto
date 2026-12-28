@@ -140,7 +140,7 @@ describe('/api/bootstrap', () => {
     expect(payload.data.politicians).toHaveLength(2);
     expect(payload.data.partial).toBe(false);
     expect(payload.data.feedItems).toHaveLength(1);
-    expect(payload.data.feedItems[0].category).toBe('health');
+    expect(payload.data.feedItems[0].category).toBeUndefined();
     expect(payload.data.feedItems[0].summary).toContain('Movimentação de votação');
     expect(payload.data.feedItems[0].whyItMatters).toContain('andamento real da pauta');
     expect(payload.data.feedItems[0].approval).toBe(1);
@@ -445,6 +445,73 @@ describe('/api/bootstrap', () => {
     expect(payload.sources.camaraDeputados.ok).toBe(false);
   });
 
+  describe('votações e temas oficiais', () => {
+    const stubFeed = (extra: (url: string) => Response) => {
+      const fetchMock = vi.fn(async (url: string) => {
+        if (url.includes('/deputados?')) return jsonResponse({ dados: [{ id: 1, nome: 'MARIA TESTE', siglaPartido: 'PT', siglaUf: 'SP', sexo: 'F' }] });
+        if (url.includes('/votacoes?')) {
+          return jsonResponse({ dados: [{ id: '2655687-35', siglaOrgao: 'PLEN', dataHoraRegistro: '2026-05-20T10:00:00', descricao: 'Aprovada a Redação Final assinada pelo relator.' }] });
+        }
+        if (url.includes('/proposicoes?id=')) return extra(url);
+        if (url.includes('legis.senado.leg.br')) return senateResponse(simpleSenator());
+        return jsonResponse({ dados: [] });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    };
+    const proposal = { id: 2655687, siglaTipo: 'PL', numero: 805, ano: 2024, ementa: 'Cria regra fictícia sobre saúde.' };
+
+    it('pede só propostas de verdade e identifica a proposta votada', async () => {
+      const fetchMock = stubFeed((url) => jsonResponse({ dados: url.includes('codTema') ? [] : [proposal] }));
+
+      const data = await buildLegislativeBootstrap();
+
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/proposicoes?siglaTipo=PL,PEC,PLP,MPV,PDL&'))).toBe(true);
+      expect(data.feedItems[0]).toMatchObject({
+        title: 'Texto final aprovado (PL 805/2024)',
+        description: 'Cria regra fictícia sobre saúde.',
+        propositionId: 2655687,
+        sourceUrl: 'https://www.camara.leg.br/propostas-legislativas/2655687',
+      });
+      expect(data.feedItems[0].category).toBeUndefined();
+    });
+
+    it('usa o tema da consulta por codTema', async () => {
+      stubFeed((url) => jsonResponse({ dados: !url.includes('codTema') || url.includes('codTema=46&') ? [proposal] : [] }));
+
+      const data = await buildLegislativeBootstrap();
+
+      expect(data.feedItems[0].category).toBe('education');
+    });
+
+    it('falha nas buscas extras não derruba o feed nem cria warning', async () => {
+      stubFeed(() => new Response('', { status: 500 }));
+
+      const data = await buildLegislativeBootstrap();
+
+      expect(data.feedItems).toHaveLength(1);
+      expect(data.feedItems[0]).toMatchObject({
+        title: 'Texto final aprovado',
+        propositionId: 2655687,
+        sourceUrl: 'https://www.camara.leg.br/propostas-legislativas/2655687',
+      });
+      expect(data.warnings.filter((warning) => /feed|votes|propositions|events/.test(warning))).toEqual([]);
+    });
+
+    it('votação de parecer sai sem status e sem approval', async () => {
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => jsonResponse({
+        dados: url.includes('/votacoes?')
+          ? [{ id: '2655687-35', siglaOrgao: 'CCJC', dataHoraRegistro: '2026-05-20T10:00:00', descricao: 'Aprovado o Parecer.', aprovacao: 1 }]
+          : [],
+      })));
+
+      const data = await buildLegislativeBootstrap();
+
+      expect(data.feedItems[0].status).toBeUndefined();
+      expect(data.feedItems[0].approval).toBeUndefined();
+    });
+  });
+
   describe('refresh authorization and cache safety', () => {
     const senateFixture = (identity: Record<string, string>) => senateResponse(simpleSenator(identity));
 
@@ -620,16 +687,16 @@ describe('/api/bootstrap', () => {
 
       const response = await get({ refresh: '1' });
       const { data } = response.json<{ data: { feedItems: any[]; politicians: any[] } }>();
-      const votes = data.feedItems.filter((item) => item.title.startsWith('PLEN'));
+      const votes = data.feedItems.filter((item) => item.type === 'voto');
       const proposition = data.feedItems.find((item) => item.title === 'PL 1/2026');
 
       expect(votes).toHaveLength(3);
       expect(votes.every((item) => item.id < 0)).toBe(true);
       expect(new Set(votes.map((item) => item.id)).size).toBe(3);
-      expect(votes.find((item) => /votacao a/i.test(item.description)).status).toBe('Aprovado');
-      expect(votes.find((item) => /votacao b/i.test(item.description)).status).toBe('Rejeitado');
-      expect(votes.find((item) => /votacao c/i.test(item.description)).status).toBeUndefined();
-      expect(votes.find((item) => /votacao c/i.test(item.description)).date).toBeUndefined();
+      expect(votes.find((item) => /votacao a/i.test(item.originalDescription)).status).toBe('Aprovado');
+      expect(votes.find((item) => /votacao b/i.test(item.originalDescription)).status).toBe('Rejeitado');
+      expect(votes.find((item) => /votacao c/i.test(item.originalDescription)).status).toBeUndefined();
+      expect(votes.find((item) => /votacao c/i.test(item.originalDescription)).date).toBeUndefined();
       expect(proposition.id).toBe(2367475);
       expect(proposition.date).toBeUndefined();
       expect(data.politicians.find((politician) => politician.id === 99).mandate).toEqual({ start: '', end: '' });
@@ -691,7 +758,7 @@ describe('/api/bootstrap', () => {
 
       expect(calledUrls.some((url) => url.includes('/proposicoes?') && url.includes('dataApresentacaoInicio=2026-10-21&'))).toBe(true);
       expect(calledUrls.some((url) => url.includes('/votacoes?') && url.includes('dataInicio=2026-09-28&'))).toBe(true);
-      expect(data.feedItems[0].category).toBe('activity');
+      expect(data.feedItems[0].category).toBeUndefined();
       expect(data.warnings).toContain('camara_events_unavailable');
       expect(data.partial).toBe(true);
       expect(data.parties[0].ideology).toBeUndefined();

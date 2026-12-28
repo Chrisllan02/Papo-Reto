@@ -9,7 +9,7 @@ Nunca invente dado. Ausente é ausente. Sempre que possível, mostre o link para
 ## Arquitetura
 - SPA React 18 + Vite + Tailwind (TypeScript), deploy na Vercel. Sem roteador.
 - Estado global em `contexts/AppContext.tsx`; carga inicial em `hooks/useCamaraData.ts`.
-- `services/camaraApi.ts`: APIs oficiais via proxy `/api/camara`, perfis via `/api/profile-cache`, cache local `paporeto_cache_v8_official_`.
+- `services/camaraApi.ts`: APIs oficiais via proxy `/api/camara`, perfis via `/api/profile-cache`, cache local `paporeto_cache_v9_official_`.
 - `services/ai.ts`: IA via `POST /api/ai` (Gemini). A chave existe só no servidor.
 - `api/`: funções Vercel (`ai`, `bootstrap`, `camara`, `profile-cache`, `health`, `cron/`) e `api/lib/`.
 - `domain/legislative/`: regras e classificação do domínio. `utils/`: tradução didática, datas, localização.

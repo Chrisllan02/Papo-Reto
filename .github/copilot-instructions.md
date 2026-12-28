@@ -9,7 +9,7 @@ Veja também `CLAUDE.md` na raiz (regras do produto e checklist de PR).
 ## Fluxo de dados
 - `AppProvider` chama `useInitialData()` (`hooks/useCamaraData.ts`), que busca `/api/bootstrap` e depois enriquece perfis.
 - `services/camaraApi.ts` acessa as APIs oficiais via `/api/camara` (ver `utils/legislativeApiProxy.ts`) e lê/grava perfis em `/api/profile-cache`.
-- Cache local em `localStorage` com prefixo `paporeto_cache_v8_official_` (constante `CACHE_PREFIX` em `services/camaraApi.ts`). Se mudar o formato dos dados, suba a versão do prefixo.
+- Cache local em `localStorage` com prefixo `paporeto_cache_v9_official_` (constante `CACHE_PREFIX` em `services/camaraApi.ts`). Se mudar o formato dos dados, suba a versão do prefixo.
 - IA (Gemini): `services/ai.ts` chama `POST /api/ai`. A chave (`API_KEY` ou `GOOGLE_API_KEY`) é lida só no servidor, em `api/ai.ts`. Nunca coloque segredo no front.
 - Backend (funções Vercel): `api/ai.ts`, `api/bootstrap.ts`, `api/camara.ts`, `api/profile-cache.ts`, `api/health.ts`, `api/cron/refresh-legislative-data.ts` e helpers em `api/lib/`.
 - Regras de domínio e classificação: `domain/legislative/`; tradução didática: `utils/legislativeTranslator.tsx`.

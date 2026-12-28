@@ -1,16 +1,17 @@
 
-import { Politician, FeedItem, Party, ExpenseCategory, Speech, ExpenseItem, LegislativeEvent } from '../types';
+import { Politician, FeedItem, Party, ExpenseCategory, Speech, ExpenseItem, LegislativeEvent, SourceState } from '../types';
 import { PARTY_METADATA } from '../constants';
-import { detectCategory } from '../utils/legislativeTranslator';
+import { indexPropositions, PROPOSAL_TYPES, hasClearOutcome, votingPropositionId, votingTitle } from '../domain/legislative/feed';
 import { timeoutSignal } from '../utils/timeoutSignal';
 import { getConfiguredApiOrigin, getLegislativeApiUrl } from '../utils/legislativeApiProxy';
 import { cleanText, deputyRole, formatBrazilianDate, formatPersonName, normalizeSex, stableNegativeId } from '../domain/legislative/text';
 import { safeGetItem, safeSetItem, safeSetItemWithEviction, purgeStaleKeys } from './storage';
 import { createCircuitBreaker, hostOf, jitteredDelay } from '../domain/legislative/upstream';
 import { parseSenadoresList, SENADO_SENADORES_URL } from '../domain/legislative/senado';
+import { quotaAmount } from '../domain/legislative/expenses';
 
 export const BASE_URL_CAMARA = 'https://dadosabertos.camara.leg.br/api/v2';
-export const CACHE_PREFIX = 'paporeto_cache_v8_official_';
+export const CACHE_PREFIX = 'paporeto_cache_v9_official_';
 const PREFETCH_MARK_KEY = 'paporeto_prefetched_profiles_v1';
 
 purgeStaleKeys(/^paporeto_cache_v\d+_/, key => key.startsWith(CACHE_PREFIX));
@@ -118,7 +119,7 @@ export const hasProfileCacheData = (cached?: Partial<Politician> | null) => {
         (cached.speeches && cached.speeches.length > 0) ||
         (cached.agenda && cached.agenda.length > 0) ||
         (cached.occupations && cached.occupations.length > 0);
-    const hasStats = Boolean(cached.stats && (cached.stats.spending > 0 || cached.stats.projects > 0));
+    const hasStats = Boolean(cached.stats && (cached.stats.spending || cached.stats.projects > 0));
     return hasArrays || hasStats;
 };
 
@@ -134,7 +135,7 @@ export const getProfileDataScore = (profile?: Partial<Politician> | null) => {
         count(profile.occupations) * 2 +
         count(profile.speeches) * 2 +
         count(profile.agenda) * 2 +
-        (stats?.spending && stats.spending > 0 ? 12 : 0) +
+        (stats?.spending ? 12 : 0) +
         (stats?.projects && stats.projects > 0 ? 8 : 0) +
         (profile.birthDate ? 3 : 0) +
         (profile.cabinet ? 2 : 0) +
@@ -464,11 +465,23 @@ const fetchAllPages = async (firstUrl: string): Promise<{ items: any[]; complete
     return { items, complete: !url };
 };
 
+const fetchYearExpenses = async (politicianId: number) => {
+    const currentYear = Number(getBrazilDateString().slice(0, 4));
+    const fetchYear = async (year: number) => ({
+        ...await fetchAllPages(`${BASE_URL_CAMARA}/deputados/${politicianId}/despesas?ano=${year}&ordem=DESC&ordenarPor=mes&itens=100`),
+        year
+    });
+    const current = await fetchYear(currentYear);
+    if (current.items.length > 0 || !current.complete) return current;
+    const previous = await fetchYear(currentYear - 1);
+    return previous.items.length > 0 ? previous : current;
+};
+
 const summarizeExpenses = (rows: any[]) => {
     let totalSpending = 0;
     const typeMap: Record<string, number> = {};
     rows.forEach((e: any) => {
-        const val = Number(e.valorLiquido ?? e.valorDocumento ?? 0);
+        const val = quotaAmount(e.valorDocumento, e.valorLiquido);
         if (!Number.isFinite(val)) return;
         totalSpending += val;
         const type = e.tipoDespesa || 'Outros';
@@ -489,7 +502,7 @@ const summarizeExpenses = (rows: any[]) => {
             date: e.dataDocumento || fallbackDate,
             provider: e.nomeFornecedor,
             cnpjCpf: e.cnpjCpfFornecedor,
-            value: Number(e.valorLiquido ?? e.valorDocumento ?? 0),
+            value: quotaAmount(e.valorDocumento, e.valorLiquido),
             documentValue: Number(e.valorDocumento ?? 0),
             disallowedValue: Number(e.valorGlosa ?? 0),
             type: e.tipoDespesa,
@@ -560,17 +573,18 @@ export const enrichPoliticianData = async (pol: Politician, onProgress?: (status
         const today = getBrazilDateString();
 
         const [expensesResult, frentesResult, ocupacoesResult, discursosResult, agendaResult] = await Promise.all([
-            safeFetch(() => fetchAllPages(`${BASE_URL_CAMARA}/deputados/${pol.id}/despesas?ordem=DESC&ordenarPor=mes&itens=100`)),
+            safeFetch(() => fetchYearExpenses(pol.id)),
             safeFetch(() => fetchAPI(`${BASE_URL_CAMARA}/deputados/${pol.id}/frentes`)),
             safeFetch(() => fetchAPI(`${BASE_URL_CAMARA}/deputados/${pol.id}/ocupacoes`)),
-            safeFetch(() => fetchAPI(`${BASE_URL_CAMARA}/deputados/${pol.id}/discursos?ordem=DESC&ordenarPor=dataHoraInicio&itens=20`)),
+            safeFetch(() => fetchAPI(`${BASE_URL_CAMARA}/deputados/${pol.id}/discursos?dataInicio=${getBrazilDateString(365)}&dataFim=${today}&ordem=DESC&ordenarPor=dataHoraInicio&itens=20`)),
             safeFetch(() => fetchAPI(`${BASE_URL_CAMARA}/eventos?ordem=ASC&ordenarPor=dataHoraInicio&dataInicio=${today}&deputadoId=${pol.id}&itens=5`))
         ]);
 
         const base = staleLocalProfile || pol;
         const rowsOf = (result: SubFetch<any>) => result.ok && Array.isArray(result.data?.dados) ? result.data.dados : [];
         // Total parcial (teto de páginas) não é apresentado como total do período.
-        const expensesComplete = expensesResult.ok && (!expensesResult.data || expensesResult.data.complete);
+        const answered = (result: SubFetch<unknown>) => result.ok && Boolean(result.data);
+        const expensesComplete = expensesResult.ok && Boolean(expensesResult.data?.complete);
         const complete = expensesComplete && frentesResult.ok && ocupacoesResult.ok && discursosResult.ok && agendaResult.ok;
 
         const { totalSpending, expenses, detailedExpenses } = summarizeExpenses(expensesComplete && expensesResult.data ? expensesResult.data.items : []);
@@ -605,7 +619,7 @@ export const enrichPoliticianData = async (pol: Politician, onProgress?: (status
         })).filter((o: any) => o.title || o.entity);
 
         let profession = base.profession;
-        if (ocupacoesResult.ok) {
+        if (answered(ocupacoesResult)) {
             const relevant = occupations.filter((o: any) => {
                 const title = String(o?.title || '').toLowerCase();
                 return title && !title.includes('deputado') && !title.includes('vereador');
@@ -625,6 +639,15 @@ export const enrichPoliticianData = async (pol: Politician, onProgress?: (status
             externalLink: s.urlTexto 
         }));
 
+        const stateOf = (ok: boolean): SourceState => ok ? 'ok' : 'failed';
+        const sourceState: Politician['sourceState'] = {
+            expenses: stateOf(expensesResult.ok && Boolean(expensesResult.data?.complete)),
+            fronts: stateOf(answered(frentesResult)),
+            speeches: stateOf(answered(discursosResult)),
+            occupations: stateOf(answered(ocupacoesResult)),
+            agenda: stateOf(answered(agendaResult))
+        };
+
         // Apenas métricas diretamente calculadas de dados oficiais.
         const updatedStats = expensesComplete
             ? { ...base.stats, spending: totalSpending, partyFidelity: undefined }
@@ -637,10 +660,15 @@ export const enrichPoliticianData = async (pol: Politician, onProgress?: (status
             stats: updatedStats,
             expensesBreakdown: expensesComplete ? expenses.slice(0, 5) : base.expensesBreakdown,
             detailedExpenses: expensesComplete ? detailedExpenses : base.detailedExpenses,
-            fronts: frentesResult.ok ? fronts : base.fronts,
-            occupations: ocupacoesResult.ok ? occupations : base.occupations,
-            speeches: discursosResult.ok ? speeches : base.speeches,
-            agenda: agendaResult.ok ? agenda : base.agenda
+            fronts: answered(frentesResult) ? fronts : base.fronts,
+            occupations: answered(ocupacoesResult) ? occupations : base.occupations,
+            speeches: answered(discursosResult) ? speeches : base.speeches,
+            agenda: answered(agendaResult) ? agenda : base.agenda,
+            spendingYear: expensesResult.ok && expensesResult.data?.complete ? expensesResult.data.year : base.spendingYear,
+            hasMoreSpeeches: discursosResult.ok && discursosResult.data
+                ? Boolean(discursosResult.data.links?.some((link: any) => link?.rel === 'next'))
+                : base.hasMoreSpeeches,
+            sourceState
         };
 
         if (staleLocalProfile && getProfileDataScore(result) < getProfileDataScore(staleLocalProfile)) {
@@ -823,7 +851,7 @@ export const fetchGlobalVotacoes = async (): Promise<FeedItem[]> => {
 
         const [votesResult, propsResult, eventsResult] = await Promise.allSettled([
             fetchAPI(`${BASE_URL_CAMARA}/votacoes?ordem=DESC&ordenarPor=dataHoraRegistro&dataInicio=${dateStrVotes}&itens=10`, 2, true),
-            fetchAPI(`${BASE_URL_CAMARA}/proposicoes?ordem=DESC&ordenarPor=id&dataApresentacaoInicio=${dateStr}&itens=10`, 2, true),
+            fetchAPI(`${BASE_URL_CAMARA}/proposicoes?siglaTipo=${PROPOSAL_TYPES}&ordem=DESC&ordenarPor=id&dataApresentacaoInicio=${dateStr}&itens=10`, 2, true),
             fetchAPI(`${BASE_URL_CAMARA}/eventos?ordem=DESC&ordenarPor=dataHoraInicio&dataInicio=${dateStr}&itens=10`, 2, true)
         ]);
 
@@ -834,28 +862,37 @@ export const fetchGlobalVotacoes = async (): Promise<FeedItem[]> => {
         let feed: FeedItem[] = [];
 
         if (votesData && votesData.dados) {
+            const votedId = (v: any): number | undefined => Number(v.uriProposicaoObjeto?.split('/').pop()) || votingPropositionId(v.id);
+            const ids = Array.from(new Set(votesData.dados.map(votedId).filter(Boolean)));
+            const votedData = ids.length > 0
+                ? await fetchAPI(`${BASE_URL_CAMARA}/proposicoes?id=${ids.join(',')}&itens=100`, 2, true).catch(() => null)
+                : null;
+            const voted = indexPropositions(votedData?.dados);
+
             feed = votesData.dados.map((v: any) => {
                 let sourceUrl = `https://www.camara.leg.br/busca-portal?contexto=votacoes&q=${encodeURIComponent(v.descricao)}`;
-                let propId;
-                
-                if (v.uriProposicaoObjeto) {
-                    propId = v.uriProposicaoObjeto.split('/').pop();
-                    if (propId) sourceUrl = `https://www.camara.leg.br/propostas-legislativas/${propId}`;
-                }
+                const propId = votedId(v);
+                const proposal = voted.get(propId || 0);
+                const clearOutcome = hasClearOutcome(v.descricao);
+                const officialText = cleanText(v.descricao);
+                if (propId) sourceUrl = `https://www.camara.leg.br/propostas-legislativas/${propId}`;
 
-                const status: FeedItem['status'] = v.aprovacao === 1 ? 'Aprovado' : v.aprovacao === 0 ? 'Rejeitado' : undefined;
+                const status: FeedItem['status'] = !clearOutcome ? undefined : v.aprovacao === 1 ? 'Aprovado' : v.aprovacao === 0 ? 'Rejeitado' : undefined;
 
                 return {
                     id: stableNegativeId(String(v.id)),
                     type: 'voto',
-                    title: v.siglaOrgao + ' ' + (v.uri ? v.uri.split('/').pop() : ''),
+                    title: propId
+                        ? votingTitle(v.descricao, proposal)
+                        : v.siglaOrgao + ' ' + (v.uri ? v.uri.split('/').pop() : ''),
                     date: formatBrazilianDate(v.dataHoraRegistro),
-                    description: cleanText(v.descricao),
+                    description: cleanText(proposal?.ementa) || officialText,
+                    originalDescription: officialText,
+                    ...(proposal ? { summary: `${proposal.code}: ${officialText}` } : {}),
                     status,
                     sourceUrl: sourceUrl,
-                    category: detectCategory(v.descricao + ' ' + v.siglaOrgao),
-                    propositionId: propId ? parseInt(propId, 10) : undefined,
-                    approval: v.aprovacao,
+                    propositionId: propId,
+                    approval: clearOutcome ? v.aprovacao : undefined,
                     eventUrl: v.uriEvento
                 };
             });
@@ -871,7 +908,6 @@ export const fetchGlobalVotacoes = async (): Promise<FeedItem[]> => {
                 propositionId: p.id,
                 status: 'Tramitação',
                 sourceUrl: `https://www.camara.leg.br/propostas-legislativas/${p.id}`,
-                category: detectCategory(p.ementa),
                 fullTextUrl: p.urlInteiroTeor
             }));
             feed = [...feed, ...propsFeed];
@@ -886,7 +922,6 @@ export const fetchGlobalVotacoes = async (): Promise<FeedItem[]> => {
                 description: cleanText(e.descricao || e.localCamara?.nome || e.descricaoTipo || ''),
                 status: e.situacao || undefined,
                 sourceUrl: `https://www.camara.leg.br/eventos-sessoes-e-reunioes/evento/${e.id}`,
-                category: detectCategory(e.descricao || ''),
                 eventUrl: e.urlRegistro,
                 agendaDocumentUrl: e.urlDocumentoPauta,
                 eventOrgans: (e.orgaos || []).map((organ: any) => organ.sigla || organ.nomeResumido || organ.nome).filter(Boolean),
