@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-30T19:44:30.147Z",
+  "generatedAt": "2026-12-31T19:59:26.333Z",
   "appUrl": "https://papo-reto-beige.vercel.app",
   "health": {
     "ok": true,
     "service": "paporeto",
-    "timestamp": "2026-12-30T19:44:26.992Z",
+    "timestamp": "2026-12-31T19:59:23.928Z",
     "integrations": {
       "legislativeProxy": true
     }
